@@ -26,6 +26,7 @@ La página está disponible en **español, francés e inglés** (selector arriba
   * puerto **UART**: flasheo y monitor serie (conéctelo al ordenador);
   * puerto **USB** (nativo): conéctelo al puerto USB-A de la PicoCPC con un cable **de datos** (USB-A → USB-C). La PicoCPC aporta los 5 V.
 * No hace falta tarjeta microSD: todo está en la flash.
+* Opcional, **trazador serie**: TX de la PicoCPC → **GPIO 18** del ESP32, GND ↔ GND (3,3 V). GPIO 17 (TX del ESP32) → RX de la PicoCPC si también quiere enviar texto. Los pines y la velocidad se ajustan en la página.
 
 ## Compilación y primer flasheo (PlatformIO / VSCodium)
 
@@ -52,6 +53,7 @@ Tras cada compilación se genera la carpeta **`release/`** (véase más abajo).
 | **Bluetooth** | *Buscar*, conectar, olvidar. Código de emparejamiento de teclados: **123456** (`BLE_PASSKEY`). Los dispositivos emparejados se reconectan solos. |
 | **Wi-Fi** | Buscar redes, fijar SSID/contraseña, guardar y reiniciar. SSID vacío = vuelta al punto de acceso del ESP32. |
 | **Actualización del firmware** | Véase arriba. |
+| **Trazador serie** | Muestra en tiempo real lo que la PicoCPC envía por su pin TX (texto o hex, marca de tiempo, pausa, descarga) y permite enviar una línea. Velocidad (115200 por defecto), GPIO RX/TX e inversión de la señal configurables. El ESP32 guarda los últimos 4 MB (« Descargar » lo obtiene todo). |
 | **Registro USB** | Las últimas 80 peticiones de la PicoCPC a la llave. |
 
 ### Ajustes en la PicoCPC
@@ -82,6 +84,7 @@ partitions.csv        nvs, otadata, app0, app1 (1,5 MB cada una), disk (llave vi
 src/config.h          Wi-Fi, opciones, versión del firmware
 src/main.cpp          servidor web, WebSocket, Wi-Fi, OTA, tarea de entrada
 src/usb_dev.cpp       USB: almacenamiento masivo + HID boot a medida (teclado o ratón)
+src/sertrace.cpp      UART del trazador serie (salida de la PicoCPC)
 src/typer.cpp         motor de escritura automática (temporización regular)
 src/ble_hid.cpp       cliente Bluetooth HID (teclado/ratón)
 src/flashdisk.cpp     disco en flash con caché de escritura

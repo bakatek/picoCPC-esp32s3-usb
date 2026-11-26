@@ -26,6 +26,7 @@ The page is available in **English, French and Spanish** (selector at the top ri
   * **UART** port: flashing and serial monitor (connect it to your computer);
   * **USB** port (native): connect it to the PicoCPC USB-A port with a **data** cable (USB-A → USB-C). The PicoCPC provides the 5 V.
 * No microSD needed: everything lives in flash.
+* Optional, **serial tracer**: PicoCPC TX → ESP32 **GPIO 18**, GND ↔ GND (3.3 V). ESP32 GPIO 17 (TX) → PicoCPC RX if you also want to send text. Pins and baud rate are set in the page.
 
 ## Build and first flash (PlatformIO / VSCodium)
 
@@ -52,6 +53,7 @@ After every build the **`release/`** folder is generated (see below).
 | **Bluetooth** | *Scan*, connect, forget. Pairing code for keyboards: **123456** (`BLE_PASSKEY`). Paired devices reconnect on their own. |
 | **Wi-Fi** | Scan networks, set SSID/password, save and restart. Empty SSID = back to the ESP32 access point. |
 | **Firmware update** | See above. |
+| **Serial tracer** | Shows in real time what the PicoCPC sends on its TX pin (text or hex, timestamps, pause, download), and can send a line back. Baud rate (115200 by default), RX/TX GPIOs and signal inversion are configurable. The ESP32 keeps the last 4 MB (all of it is fetched by « Download »). |
 | **USB log** | The last 80 requests the PicoCPC made to the stick. |
 
 ### Settings on the PicoCPC side
@@ -82,6 +84,7 @@ partitions.csv        nvs, otadata, app0, app1 (1.5 MB each), disk (virtual stic
 src/config.h          Wi-Fi, options, firmware version
 src/main.cpp          web server, WebSocket, Wi-Fi, OTA, input task
 src/usb_dev.cpp       USB: mass storage + custom boot HID (keyboard or mouse)
+src/sertrace.cpp      serial tracer UART (PicoCPC output)
 src/typer.cpp         automatic typing engine (regular timing)
 src/ble_hid.cpp       Bluetooth HID client (keyboard/mouse)
 src/flashdisk.cpp     flash-backed disk with write cache

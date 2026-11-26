@@ -26,6 +26,7 @@ La page existe en **français, anglais et espagnol** (liste déroulante en haut 
   * port **UART** : flashage et moniteur série (à brancher à l'ordinateur) ;
   * port **USB** (natif) : à brancher au port USB-A de la PicoCPC avec un câble **de données** (USB-A → USB-C). La PicoCPC fournit le 5 V.
 * Aucune carte microSD nécessaire : tout est en flash.
+* Facultatif, **traceur série** : TX de la PicoCPC → **GPIO 18** de l'ESP32, GND ↔ GND (3,3 V). GPIO 17 (TX de l'ESP32) → RX de la PicoCPC si vous voulez aussi envoyer du texte. Les broches et le débit se règlent dans la page.
 
 ## Compilation et premier flashage (PlatformIO / VSCodium)
 
@@ -52,6 +53,7 @@ Après chaque compilation, le dossier **`release/`** est généré (voir ci-dess
 | **Bluetooth** | *Rechercher*, connecter, oublier. Code d'appairage des claviers : **123456** (`BLE_PASSKEY`). Les appareils appairés se reconnectent seuls. |
 | **Wi-Fi** | Chercher les réseaux, régler SSID/mot de passe, enregistrer et redémarrer. SSID vide = retour au point d'accès de l'ESP32. |
 | **Mise à jour du firmware** | Voir plus haut. |
+| **Traceur série** | Affiche en temps réel ce que la PicoCPC envoie sur sa broche TX (texte ou hexa, horodatage, pause, téléchargement), et permet d'envoyer une ligne. Réglage du débit (115200 par défaut), des GPIO RX/TX et de l'inversion du signal. L'ESP32 garde les 4 derniers Mo (tout est récupéré par « Télécharger »). |
 | **Journal USB** | Les 80 dernières requêtes de la PicoCPC vers la clé. |
 
 ### Réglages côté PicoCPC
@@ -82,6 +84,7 @@ partitions.csv        nvs, otadata, app0, app1 (1,5 Mo chacune), disk (clé virt
 src/config.h          Wi-Fi, options, version du firmware
 src/main.cpp          serveur web, WebSocket, Wi-Fi, OTA, tâche d'entrée
 src/usb_dev.cpp       USB : stockage de masse + HID boot sur mesure (clavier ou souris)
+src/sertrace.cpp      UART traceur série (sortie de la PicoCPC)
 src/typer.cpp         moteur de saisie automatique (minutage régulier)
 src/ble_hid.cpp       client Bluetooth HID (clavier/souris)
 src/flashdisk.cpp     disque en flash avec cache d'écriture

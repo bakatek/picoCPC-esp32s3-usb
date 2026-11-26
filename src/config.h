@@ -29,12 +29,22 @@
 #define DETACH_MS         700          // duree du detachement USB
 
 // --- Version -----------------------------------------------------
-#define FW_VERSION        "1.6"        // affichee sur la page web et dans le nom des fichiers de release
+#define FW_VERSION        "1.7"        // affichee sur la page web et dans le nom des fichiers de release
 
 // --- Diagnostic -----------------------------------------------------
 // 0 = l'ESP32 se presente comme une cle USB seule (sans clavier/souris).
 // Utile pour savoir si c'est le peripherique composite qui gene la PicoCPC.
 #define ENABLE_HID        1
+
+// --- Traceur serie (sortie serie de la PicoCPC) -------------------
+// Cablage : TX de la PicoCPC -> GPIO SER_RX_PIN de l'ESP32, GND <-> GND (niveaux 3,3 V).
+// Facultatif : GPIO SER_TX_PIN -> RX de la PicoCPC (envoi depuis la page).
+// Valeurs par defaut ; modifiables depuis la page web (memorisees en flash).
+#define SER_RX_PIN        18
+#define SER_TX_PIN        17
+#define SER_BAUD          115200
+#define SER_BUF_SIZE      (4 * 1024 * 1024) // historique garde par l'ESP32 (PSRAM) : un dump complet doit tenir
+#define SER_UART_RXBUF    32768        // tampon de reception du pilote UART (~280 ms a 921600 bauds)
 
 // --- Bluetooth ----------------------------------------------------
 #define BLE_PASSKEY       123456       // code a taper sur un clavier BT lors de l'appairage

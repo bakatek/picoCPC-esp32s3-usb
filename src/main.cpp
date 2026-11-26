@@ -16,6 +16,7 @@
 #include "typer.h"
 #include "ble_hid.h"
 #include "dbglog.h"
+#include "sertrace.h"
 #include "web_ui.h"
 
 #ifdef SET_LOOP_TASK_STACK_SIZE
@@ -218,16 +219,56 @@ static void hWifiSave() {
 static void hLog()   { server.send(200, "text/plain; charset=utf-8", dbgDump()); }
 static void hLogClear() { dbgClear(); sendOk(); }
 
+// ---- traceur serie ----
+static void hSerial() { sendJson(200, serCfgJson()); }
+static void hSerialCfg() {
+  String e = serSetCfg(server.arg("on") == "1", server.arg("baud").toInt(), server.arg("rx").toInt(),
+                       server.hasArg("tx") && server.arg("tx").length() ? server.arg("tx").toInt() : -1, server.arg("inv") == "1");
+  if (e.length()) sendErr(400, e.c_str()); else sendJson(200, serCfgJson());
+}
+static void hSerialClear() { serClear(); sendOk(); }
+// contenu brut du tampon (tout l'historique, ou les ?tail=N derniers octets) ;
+// l'en-tete X-Pos donne la position absolue de la fin (pour raccorder le flux WebSocket).
+// Envoi par morceaux depuis le tampon circulaire : pas de copie complete en memoire.
+static void hSerialDump() {
+  uint32_t pos = serStart();
+  uint32_t end = serTotal();
+  if (server.hasArg("tail")) {
+    uint32_t t = server.arg("tail").toInt();
+    if (end - pos > t) pos = end - t;
+  }
+  server.sendHeader("X-Pos", String(end));
+  server.sendHeader("X-Start", String(pos));
+  server.sendHeader("Cache-Control", "no-store");
+  if (server.arg("dl") == "1") server.sendHeader("Content-Disposition", "attachment; filename=\"picocpc-serial.txt\"");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/octet-stream", "");
+  static uint8_t b[4096];
+  while ((int32_t)(end - pos) > 0) {
+    uint32_t want = end - pos;
+    size_t n = serRead(pos, b, want > sizeof b ? sizeof b : want);
+    if (!n) break;
+    server.sendContent((const char*)b, n);
+    if (!server.client().connected()) break;
+  }
+  server.sendContent("");                     // fin du transfert par morceaux
+}
+
 static void hBle()        { sendJson(200, bleJson()); }
 static void hBleScan()    { bleScan(); sendOk(); }
 static void hBleConnect() { bleConnect(server.arg("addr")); sendOk(); }
 static void hBleForget()  { bleForget(server.arg("addr")); sendOk(); }
 
+// traceur serie : demandes en attente, par client WebSocket (voir serService)
+static const int SER_CLIENTS = 8;
+static bool serWait[SER_CLIENTS];
+static uint32_t serWantPos[SER_CLIENTS], serWaitSince[SER_CLIENTS];
+
 // ---------------------------------------------------------------- WebSocket (clavier / souris)
 static uint8_t hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 255; }
 
 static void wsEvent(uint8_t num, WStype_t type, uint8_t* p, size_t len) {
-  if (type == WStype_DISCONNECTED) { usbReleaseAll(); return; }
+  if (type == WStype_DISCONNECTED) { usbReleaseAll(); if (num < SER_CLIENTS) serWait[num] = false; return; }
   if (type != WStype_TEXT || len < 1) return;
   const char* s = (const char*)p;
   if (s[0] == 'k') {
@@ -258,6 +299,39 @@ static void wsEvent(uint8_t num, WStype_t type, uint8_t* p, size_t len) {
     }
   } else if (s[0] == 'x') {                    // abandon de la saisie automatique
     typerAbort();
+  } else if (s[0] == 'R') {                    // R <position> : demande de donnees du traceur serie
+    unsigned long pos;
+    if (num < SER_CLIENTS && sscanf(s, "R %lu", &pos) == 1) { serWantPos[num] = pos; serWaitSince[num] = millis(); serWait[num] = true; }
+  } else if (s[0] == 'S') {                    // S <hex...> : envoi vers la PicoCPC (traceur serie)
+    uint8_t tmp[256]; size_t n = 0;
+    for (size_t i = 2; i + 1 < len && n < sizeof tmp; i += 2) {
+      uint8_t hi = hexv(s[i]), lo = hexv(s[i + 1]);
+      if (hi == 255 || lo == 255) break;
+      tmp[n++] = hi << 4 | lo;
+    }
+    serWrite(tmp, n);
+  }
+}
+
+// Traceur serie, transfert pilote par la page (rien n'est perdu) :
+//   la page envoie "R <position>" ; l'ESP32 repond (des que des donnees existent a partir de cette
+//   position) par une trame binaire [position sur 4 octets LE][octets...] lue dans son tampon de 4 Mo.
+//   La page redemande toujours a partir de ce qu'elle a vraiment recu : un envoi rate est simplement redemande.
+
+static void serService() {
+  static uint8_t b[4 + 8192];
+  for (int c = 0; c < SER_CLIENTS; c++) {
+    if (!serWait[c]) continue;
+    uint32_t pend = serTotal() - serWantPos[c];
+    if ((int32_t)pend <= 0) continue;
+    if (pend < 1024 && millis() - serWaitSince[c] < 20) continue;   // regroupe les petits paquets
+    uint32_t pos = serWantPos[c];
+    size_t n = serRead(pos, b + 4, sizeof b - 4);
+    if (!n) continue;
+    uint32_t p0 = pos - n;                     // position reelle (ajustee si deja ecrasee)
+    b[0] = p0; b[1] = p0 >> 8; b[2] = p0 >> 16; b[3] = p0 >> 24;
+    serWait[c] = false;
+    ws.sendBIN(c, b, n + 4);
   }
 }
 
@@ -275,6 +349,7 @@ static void inputTask(void*) {
     }
     typerRun();
     usbPump();
+    serService();
     bool act = typerActive();
     if ((act && millis() - lastProg > 150) || (wasActive && !act)) {
       lastProg = millis();
@@ -335,6 +410,7 @@ void setup() {
   usbSetup();
   wifiSetup();
   bleBegin();
+  serBegin();
 
   server.on("/", HTTP_GET, [] { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
   server.on("/api/status", HTTP_GET, hStatus);
@@ -352,6 +428,10 @@ void setup() {
   server.on("/api/wifi", HTTP_GET, hWifi);
   server.on("/api/wifi/scan", HTTP_GET, hWifiScan);
   server.on("/api/wifi/save", HTTP_POST, hWifiSave);
+  server.on("/api/serial", HTTP_GET, hSerial);
+  server.on("/api/serial/cfg", HTTP_POST, hSerialCfg);
+  server.on("/api/serial/clear", HTTP_POST, hSerialClear);
+  server.on("/api/serial/dump", HTTP_GET, hSerialDump);
   server.on("/api/ble", HTTP_GET, hBle);
   server.on("/api/ble/scan", HTTP_POST, hBleScan);
   server.on("/api/ble/connect", HTTP_POST, hBleConnect);
