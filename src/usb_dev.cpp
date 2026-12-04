@@ -20,7 +20,7 @@ static uint8_t g_btn = 0;
 // de terminaison OUT et des paquets de 64 octets. Le firmware de la PicoCPC classe les
 // peripheriques par protocole boot (1 = clavier, 2 = souris) : on declare donc nous-memes une
 // interface boot standard, endpoint IN seul, paquets de 8 octets, SANS report ID.
-// (Le coeur n'offre qu'UNE interface HID : mode clavier OU mode souris, au choix, voir /api/hidmode.)
+// (Le coeur n'offre qu'UNE interface HID : mode clavier OU souris en boot, ou mode 3 combine, voir /api/hidmode.)
 static const uint8_t kbdDesc[] = {
   0x05,0x01,0x09,0x06,0xA1,0x01,0x05,0x07,0x19,0xE0,0x29,0xE7,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,0x81,0x02,
   0x95,0x01,0x75,0x08,0x81,0x01,0x95,0x05,0x75,0x01,0x05,0x08,0x19,0x01,0x29,0x05,0x91,0x02,0x95,0x01,0x75,0x03,0x91,0x01,
@@ -29,11 +29,21 @@ static const uint8_t mouseDesc[] = {
   0x05,0x01,0x09,0x02,0xA1,0x01,0x09,0x01,0xA1,0x00,0x05,0x09,0x19,0x01,0x29,0x03,0x15,0x00,0x25,0x01,0x95,0x03,0x75,0x01,0x81,0x02,
   0x95,0x01,0x75,0x05,0x81,0x03,0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,0x95,0x03,0x81,0x06,0xC0,0xC0};
 
-static uint8_t g_hidMode = 1;                 // 1 = clavier boot, 2 = souris boot
+// mode 3 : clavier ET souris dans la meme interface (protocole "aucun"), rapports numerotes
+// 1 = clavier (8 octets, format boot), 2 = souris (4 octets, format boot + molette). Le
+// firmware PicoCPC rebuild les separe par le descripteur de rapport ; l'original ne le sait pas.
+static const uint8_t comboDesc[] = {
+  0x05,0x01,0x09,0x06,0xA1,0x01,0x85,0x01,0x05,0x07,0x19,0xE0,0x29,0xE7,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,0x81,0x02,
+  0x95,0x01,0x75,0x08,0x81,0x01,0x95,0x05,0x75,0x01,0x05,0x08,0x19,0x01,0x29,0x05,0x91,0x02,0x95,0x01,0x75,0x03,0x91,0x01,
+  0x95,0x06,0x75,0x08,0x15,0x00,0x25,0x65,0x05,0x07,0x19,0x00,0x29,0x65,0x81,0x00,0xC0,
+  0x05,0x01,0x09,0x02,0xA1,0x01,0x85,0x02,0x09,0x01,0xA1,0x00,0x05,0x09,0x19,0x01,0x29,0x03,0x15,0x00,0x25,0x01,0x95,0x03,0x75,0x01,0x81,0x02,
+  0x95,0x01,0x75,0x05,0x81,0x03,0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,0x95,0x03,0x81,0x06,0xC0,0xC0};
+
+static uint8_t g_hidMode = 1;                 // 1 = clavier boot, 2 = souris boot, 3 = les deux
 
 int usbHidMode() { return g_hidMode; }
 void usbSetHidMode(int m) {
-  Preferences p; p.begin("usb", false); p.putUChar("hid", m == 2 ? 2 : 1); p.end();
+  Preferences p; p.begin("usb", false); p.putUChar("hid", m == 2 || m == 3 ? m : 1); p.end();
 }
 
 static uint16_t hidLoadDescriptor(uint8_t* dst, uint8_t* itf) {
@@ -41,8 +51,9 @@ static uint16_t hidLoadDescriptor(uint8_t* dst, uint8_t* itf) {
   uint8_t epIn = tinyusb_get_free_in_endpoint();
   TU_VERIFY(epIn != 0, 0);
   uint8_t d[TUD_HID_DESC_LEN] = {
-    TUD_HID_DESCRIPTOR(*itf, str, g_hidMode == 2 ? HID_ITF_PROTOCOL_MOUSE : HID_ITF_PROTOCOL_KEYBOARD,
-                       g_hidMode == 2 ? sizeof(mouseDesc) : sizeof(kbdDesc), (uint8_t)(0x80 | epIn), 8, 4)};
+    TUD_HID_DESCRIPTOR(*itf, str, g_hidMode == 3 ? HID_ITF_PROTOCOL_NONE : g_hidMode == 2 ? HID_ITF_PROTOCOL_MOUSE : HID_ITF_PROTOCOL_KEYBOARD,
+                       g_hidMode == 3 ? sizeof(comboDesc) : g_hidMode == 2 ? sizeof(mouseDesc) : sizeof(kbdDesc),
+                       (uint8_t)(0x80 | epIn), g_hidMode == 3 ? 16 : 8, 4)};
   *itf += 1;
   memcpy(dst, d, TUD_HID_DESC_LEN);
   return TUD_HID_DESC_LEN;
@@ -51,7 +62,7 @@ static uint16_t hidLoadDescriptor(uint8_t* dst, uint8_t* itf) {
 extern "C" {
 uint8_t const* tud_hid_descriptor_report_cb(uint8_t instance) {
   (void)instance;
-  return g_hidMode == 2 ? mouseDesc : kbdDesc;
+  return g_hidMode == 3 ? comboDesc : g_hidMode == 2 ? mouseDesc : kbdDesc;
 }
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t* buffer, uint16_t reqlen) {
   (void)instance; (void)report_id; (void)report_type; (void)buffer; (void)reqlen;
@@ -100,7 +111,7 @@ void usbSetup() {
   msc.begin(g_disk.sectorCount(), 512);
 
 #if ENABLE_HID
-  { Preferences p; p.begin("usb", true); g_hidMode = p.getUChar("hid", 1) == 2 ? 2 : 1; p.end(); }
+  { Preferences p; p.begin("usb", true); { uint8_t h = p.getUChar("hid", 1); g_hidMode = h == 2 || h == 3 ? h : 1; } p.end(); }
   tinyusb_enable_interface(USB_INTERFACE_HID, TUD_HID_DESC_LEN, hidLoadDescriptor);
 #endif
 
@@ -109,7 +120,7 @@ void usbSetup() {
   USB.manufacturerName("ESP32-S3");
   USB.productName("PicoCPC USB Bridge");
   USB.begin();
-  dbg("USB initialise (HID %s, %u secteurs)", ENABLE_HID ? (g_hidMode == 2 ? "souris boot" : "clavier boot") : "inactif", (unsigned)g_disk.sectorCount());
+  dbg("USB initialise (HID %s, %u secteurs)", ENABLE_HID ? (g_hidMode == 3 ? "clavier + souris" : g_hidMode == 2 ? "souris boot" : "clavier boot") : "inactif", (unsigned)g_disk.sectorCount());
 }
 
 bool usbMounted() {
@@ -138,7 +149,7 @@ void usbRemount() {
 // ---------------------------------------------------------------- HID : envoi
 // Les rapports passent par une file d'attente : aucun appui/relachement n'est perdu, meme en rafale.
 // usbPump() (appelee toutes les ms par la tache d'entree) envoie le suivant des que l'interface est libre.
-struct Rep { uint8_t n; uint8_t d[8]; };
+struct Rep { uint8_t id, n; uint8_t d[8]; };
 static const int QN = 256;
 static Rep rq[QN];
 static int rqHead = 0, rqTail = 0;
@@ -147,12 +158,13 @@ static SemaphoreHandle_t rqMux = nullptr;
 static int rqCount() { return (rqTail - rqHead + QN) % QN; }
 
 static void rqPush(const uint8_t* d, uint8_t n, bool mouse) {
+  uint8_t id = g_hidMode == 3 ? (mouse ? 2 : 1) : 0;
   if (!rqMux) rqMux = xSemaphoreCreateMutex();
   xSemaphoreTake(rqMux, portMAX_DELAY);
   // souris : on fusionne les deplacements consecutifs (meme boutons) -> pas de retard accumule
   if (mouse && rqCount() > 0) {
     Rep& t = rq[(rqTail - 1 + QN) % QN];
-    if (t.n == 4 && t.d[0] == d[0]) {
+    if (t.n == 4 && t.id == id && t.d[0] == d[0]) {
       int dx = (int8_t)t.d[1] + (int8_t)d[1], dy = (int8_t)t.d[2] + (int8_t)d[2], dw = (int8_t)t.d[3] + (int8_t)d[3];
       if (dx >= -127 && dx <= 127 && dy >= -127 && dy <= 127 && dw >= -127 && dw <= 127) {
         t.d[1] = (uint8_t)(int8_t)dx; t.d[2] = (uint8_t)(int8_t)dy; t.d[3] = (uint8_t)(int8_t)dw;
@@ -162,7 +174,7 @@ static void rqPush(const uint8_t* d, uint8_t n, bool mouse) {
     }
   }
   if (rqCount() < QN - 1) {
-    rq[rqTail].n = n; memcpy(rq[rqTail].d, d, n);
+    rq[rqTail].id = id; rq[rqTail].n = n; memcpy(rq[rqTail].d, d, n);
     rqTail = (rqTail + 1) % QN;
   }
   xSemaphoreGive(rqMux);
@@ -178,7 +190,7 @@ void usbPump() {
     r = rq[rqHead];
     rqHead = (rqHead + 1) % QN;
     xSemaphoreGive(rqMux);
-    tud_hid_n_report(0, 0, r.d, r.n);        // report ID 0 : format boot brut
+    tud_hid_n_report(0, r.id, r.d, r.n);     // report ID 0 : format boot brut ; mode 3 : 1 clavier, 2 souris
     break;                                   // un seul rapport par passage : l'interface est occupee jusqu'a l'ack
   }
 #endif
@@ -186,14 +198,14 @@ void usbPump() {
 
 void usbKeyboardReport(const uint8_t r[8]) {
 #if ENABLE_HID
-  if (g_hidMode != 1) return;
+  if (g_hidMode == 2) return;
   rqPush(r, 8, false);
 #endif
 }
 
 void usbMouse(uint8_t buttons, int dx, int dy, int wheel) {
 #if ENABLE_HID
-  if (g_hidMode != 2) return;
+  if (g_hidMode == 1) return;
   g_btn = buttons & 7;
   bool first = true;
   while (first || dx || dy || wheel) {
