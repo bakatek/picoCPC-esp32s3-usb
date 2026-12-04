@@ -31,7 +31,7 @@ th{color:var(--mut);font-weight:500;font-size:12px}td.n{text-align:right;white-s
 #zone:focus{border-color:var(--ac);color:var(--tx)}#zone.lock{border-color:var(--ok);color:var(--ok)}
 .prog{font-size:12px;color:var(--mut)}
 </style></head><body>
-<header><h1 data-i="hdr_title">PicoCPC · Pont USB</h1>
+<header><h1 data-i="hdr_title">PicoCPC · Pont USB</h1><a href="/files" style="color:var(--ac)">Fichiers de la PicoCPC (SD + clé)</a>
 <span id="cUsb" class="chip">USB …</span><span id="cNet" class="chip">…</span><span id="cPend" class="chip" data-i="c_pend" hidden>mise à jour en attente</span><select id="lang" title="Language / Langue / Idioma" style="margin-left:auto;padding:4px 6px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--tx)"><option value="fr">Français</option><option value="en">English</option><option value="es">Español</option></select></header>
 <main>
 

@@ -55,12 +55,13 @@ After every build the **`release/`** folder is generated (see below).
 | **Firmware update** | See above. |
 | **Serial tracer** | Shows in real time what the PicoCPC sends on its TX pin (text or hex, timestamps, pause, download), and can send a line back. Baud rate (115200 by default), RX/TX GPIOs and signal inversion are configurable. The ESP32 keeps the last 4 MB (all of it is fetched by « Download »). |
 | **USB log** | The last 80 requests the PicoCPC made to the stick. |
+| **PicoCPC files** (`/files`, link at the top) | With the PicoCPC FW rebuild in USB host mode (ESP32 native USB on the PicoCPC): the whole SD card of the PicoCPC, the stick being the folder `/USB`. Browse, upload (drag & drop, any folder), download, rename, new folder, delete, move (between the SD card and the stick: copy then delete). Goes through the USB serial link (`LS`, `GETB`, `PUTB`, `DEL`, `MKDIR`, `MVF`); PC tools on the relay (port 2323) wait meanwhile. |
 
 ### Settings on the PicoCPC side
 
 * The PicoCPC takes **about 10 s** to recognise the ESP32 after power-up or after a *remount*. Do not type `|DCAT` before that.
 * « PicoCPC layout » in the page must match `KeyboardLang` in `PicoCPC.cfg` (`[USB]`): **FR** (French; `|` via AltGr+6), **FR_PIPE** (French, `ù` key gives `|`) or **EN**. If you see `Q` instead of `A`, choose **FR**.
-* The hardware allows **only one HID interface**: the ESP32 is either a **keyboard** or a **mouse** (buttons *Keyboard / Mouse*, the ESP32 restarts). Keyboard is the default.
+* The hardware allows **only one HID interface**: the ESP32 is a **keyboard**, a **mouse**, or both with numbered reports (*Keyboard + mouse*, mode 3, needs the PicoCPC FW rebuild; the ESP32 restarts). In mode 3 the page sends the characters themselves: no layout to choose.
 * Keyboard and mouse use standard *boot protocol* (keyboard = protocol 1, mouse = protocol 2) because the PicoCPC firmware sorts devices by protocol.
 
 ## Troubleshooting

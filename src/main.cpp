@@ -18,6 +18,7 @@
 #include "dbglog.h"
 #include "sertrace.h"
 #include "web_ui.h"
+#include "files_ui.h"
 #include "picolink.h"
 
 #ifdef SET_LOOP_TASK_STACK_SIZE
@@ -37,6 +38,8 @@ static uint32_t g_rebootAt = 0;
 
 static void markChanged() { g_pending = true; g_changedAt = millis(); }
 
+static void watchdogTask(void*);
+
 // ---------------------------------------------------------------- utilitaires
 static String jesc(const std::string& s) {
   String o;
@@ -51,6 +54,122 @@ static String jesc(const std::string& s) {
 static void sendJson(int code, const String& j) { server.send(code, "application/json", j); }
 static void sendErr(int code, const std::string& m) { sendJson(code, "{\"ok\":false,\"error\":\"" + jesc(m) + "\"}"); }
 static void sendOk() { sendJson(200, "{\"ok\":true}"); }
+
+// ---------------------------------------------------------------- fichiers de la PicoCPC (SD + cle /USB)
+// Par le port serie USB (commandes de service LS, GETB, PUTB, DEL, MKDIR, MVF) : la page /files.
+static bool pcTake() {
+  if (!picolinkUp()) { sendErr(503, "PicoCPC non reliee (port serie USB ferme)"); return false; }
+  if (!picolinkAcquire(4000)) { sendErr(503, "liaison PicoCPC occupee"); return false; }
+  return true;
+}
+
+static void hPLs() {
+  std::string path = server.arg("path").c_str();
+  if (path.empty()) path = "0:/";
+  if (!pcTake()) return;
+  picolinkSendLine(("LS " + path).c_str());
+  String js = "{\"ok\":true,\"files\":[";
+  bool first = true, ok = false;
+  static char l[400];
+  while (picolinkReadLine(l, sizeof l, 6000) >= 0) {
+    if (!strcmp(l, "LS fin")) { ok = true; break; }
+    if (!strcmp(l, "LS absent")) break;
+    if (strncmp(l, "L ", 2)) continue;
+    char* sp = strchr(l + 2, ' ');
+    if (!sp) continue;
+    *sp = 0;
+    std::string name = sp + 1;
+    bool dir = !name.empty() && name.back() == '/';
+    if (dir) name.pop_back();
+    js += first ? "" : ",";
+    js += "{\"name\":\"" + jesc(name) + "\",\"size\":" + String(l + 2) + ",\"dir\":" + (dir ? "true" : "false") + "}";
+    first = false;
+  }
+  picolinkRelease();
+  if (!ok) { sendErr(404, "dossier illisible : " + path); return; }
+  sendJson(200, js + "]}");
+}
+
+static void hPGet() {
+  std::string path = server.arg("path").c_str();
+  if (!pcTake()) return;
+  static uint8_t buf[4096];
+  static char l[200], cmd[320];
+  unsigned long off = 0, size = 0;
+  bool started = false;
+  WiFiClient c = server.client();
+  for (;;) {
+    snprintf(cmd, sizeof cmd, "GETB %s|%lu|16384", path.c_str(), off);
+    picolinkSendLine(cmd);
+    unsigned long k = 0, sz = 0;
+    if (picolinkReadLine(l, sizeof l, 6000) < 0 || sscanf(l, "GETB %lu %lu", &k, &sz) != 2) break;
+    if (!started) {
+      size = sz;
+      std::string nm = path.substr(path.find_last_of('/') + 1);
+      server.sendHeader("Content-Disposition", ("attachment; filename=\"" + nm + "\"").c_str());
+      server.setContentLength(size);
+      server.send(200, "application/octet-stream", "");
+      started = true;
+    }
+    while (k) {
+      int r = picolinkRead(buf, k < sizeof buf ? (int)k : (int)sizeof buf, 3000);
+      if (r <= 0) { k = 0; off = size; break; }
+      c.write(buf, r);
+      k -= r; off += r;
+    }
+    if (off >= size) break;
+  }
+  picolinkRelease();
+  if (!started) sendErr(404, "fichier illisible : " + path);
+}
+
+static bool pUpOk, pUpOwned;
+static std::string pUpErr;
+static void hPUpData() {
+  HTTPUpload& up = server.upload();
+  static char l[200];
+  if (up.status == UPLOAD_FILE_START) {
+    pUpOk = true; pUpErr.clear(); pUpOwned = false;
+    if (!picolinkUp() || !picolinkAcquire(4000)) { pUpOk = false; pUpErr = "liaison PicoCPC absente ou occupee"; return; }
+    pUpOwned = true;
+    std::string dir = server.arg("path").c_str(), n = up.filename.c_str();
+    size_t p = n.find_last_of("/\\");
+    if (p != std::string::npos) n = n.substr(p + 1);
+    if (dir.empty() || dir.back() != '/') dir += '/';
+    std::string line = "PUTB " + dir + n + "|" + std::string(server.arg("size").c_str()) + "|-";
+    picolinkSendLine(line.c_str());
+    if (picolinkReadLine(l, sizeof l, 6000) < 0 || strncmp(l, "PUTB OK", 7)) { pUpOk = false; pUpErr = l[0] ? l : "pas de reponse"; }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (pUpOk && !picolinkWrite(up.buf, up.currentSize, 6000)) { pUpOk = false; pUpErr = "envoi vers la PicoCPC"; }
+  } else if (up.status == UPLOAD_FILE_END || up.status == UPLOAD_FILE_ABORTED) {
+    if (!pUpOwned) return;
+    if (up.status == UPLOAD_FILE_ABORTED) { pUpOk = false; pUpErr = "envoi interrompu"; }
+    l[0] = 0;
+    while (picolinkReadLine(l, sizeof l, 8000) >= 0 && strncmp(l, "PUTB FIN", 8)) { }
+    if (pUpOk && strncmp(l, "PUTB FIN OK", 11)) { pUpOk = false; pUpErr = l[0] ? l : "pas de fin"; }
+    picolinkRelease();
+    pUpOwned = false;
+  }
+}
+static void hPUpDone() { if (pUpOk) sendOk(); else sendErr(400, pUpErr); }
+
+static void hPCmd() {
+  std::string op = server.arg("op").c_str(), a = server.arg("a").c_str(), b = server.arg("b").c_str(), line, want;
+  if (op == "del") { line = "DEL " + a; want = "DEL "; }
+  else if (op == "mkdir") { line = "MKDIR " + a; want = "MKDIR "; }
+  else if (op == "mv") { line = "MVF " + a + "|" + b; want = "MVF "; }
+  else { sendErr(400, "operation inconnue"); return; }
+  if (a.empty() || line.find('\n') != std::string::npos) { sendErr(400, "chemin"); return; }
+  if (!pcTake()) return;
+  picolinkSendLine(line.c_str());
+  static char l[300];
+  bool got = false;
+  while (picolinkReadLine(l, sizeof l, 120000) >= 0) if (!strncmp(l, want.c_str(), want.size())) { got = true; break; }
+  picolinkRelease();
+  if (!got) { sendErr(504, "pas de reponse"); return; }
+  bool ok = strstr(l, " OK") || strstr(l, "créé");
+  if (ok) sendOk(); else sendErr(400, l);
+}
 
 // ---------------------------------------------------------------- HTTP
 static void hStatus() {
@@ -417,6 +536,11 @@ void setup() {
   serBegin();
 
   server.on("/", HTTP_GET, [] { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
+  server.on("/files", HTTP_GET, [] { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html; charset=utf-8", FILES_HTML); });
+  server.on("/api/pico/ls", HTTP_GET, hPLs);
+  server.on("/api/pico/get", HTTP_GET, hPGet);
+  server.on("/api/pico/put", HTTP_POST, hPUpDone, hPUpData);
+  server.on("/api/pico/cmd", HTTP_POST, hPCmd);
   server.on("/api/status", HTTP_GET, hStatus);
   server.on("/api/files", HTTP_GET, hFiles);
   server.on("/api/delete", HTTP_POST, hDelete);
@@ -447,9 +571,35 @@ void setup() {
   ws.onEvent(wsEvent);
   xTaskCreatePinnedToCore(inputTask, "input", 8192, nullptr, 3, nullptr, 1);
   picolinkStart();
+  g_beat = millis();
+  xTaskCreatePinnedToCore(watchdogTask, "wdog", 3072, nullptr, 5, nullptr, 0);
+}
+
+// ---------------------------------------------------------------- chien de garde
+// La boucle principale (page web, disque) bat à chaque tour, et pendant les longues commandes vers
+// la PicoCPC. Sans battement pendant 90 s : redémarrage. En client Wi-Fi, réseau perdu 60 s :
+// reconnexion ; toujours perdu après 3 min : redémarrage. Le journal garde la raison.
+volatile uint32_t g_beat;
+static void watchdogTask(void*) {
+  uint32_t lost = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    uint32_t now = millis();
+    if (now - g_beat > 90000) { dbg("Chien de garde : boucle bloquee depuis %lu s, redemarrage", (unsigned long)((now - g_beat) / 1000)); delay(200); ESP.restart(); }
+    if (WiFi.getMode() & WIFI_MODE_STA && !(WiFi.getMode() & WIFI_MODE_AP)) {
+      if (WiFi.status() == WL_CONNECTED) lost = 0;
+      else {
+        if (!lost) lost = now;
+        if (now - lost > 180000) { dbg("Chien de garde : Wi-Fi perdu depuis 3 min, redemarrage"); delay(200); ESP.restart(); }
+        static uint32_t lastTry;
+        if (now - lost > 60000 && now - lastTry > 60000) { lastTry = now; dbg("Chien de garde : Wi-Fi perdu, reconnexion"); WiFi.reconnect(); }
+      }
+    }
+  }
 }
 
 void loop() {
+  g_beat = millis();
   server.handleClient();
 
   g_disk.flushIfIdle(FLUSH_IDLE_MS);
