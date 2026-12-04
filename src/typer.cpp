@@ -56,6 +56,7 @@ void typerRun() {
       portENTER_CRITICAL(&mux); s = buf[head]; head = (head + 1) % CAP; portEXIT_CRITICAL(&mux);
       cm = s >> 8; ck = s & 0xFF;
       if (cm == 0xFF) { nextAt = now + (uint32_t)ck * 50; return; }       // pause
+      if (cm == 0xFE) { usbChar(ck, true); phase = 5; nextAt = now + tHold; break; }   // caractere (mode 3)
       if (cm) { rep(cm, 0); phase = 1; nextAt = now + tHold / 2; }          // modificateur d'abord (Maj, AltGr)
       else { rep(0, ck); phase = 2; nextAt = now + tHold; }
       break;
@@ -67,5 +68,6 @@ void typerRun() {
       break;
     case 3: rep(0, 0); phase = 4; nextAt = now + (ck == 0x28 ? tEol : tGap); break;
     case 4: phase = 0; break;
+    case 5: usbChar(ck, false); phase = 4; nextAt = now + tGap; break;
   }
 }

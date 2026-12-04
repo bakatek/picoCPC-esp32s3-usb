@@ -279,6 +279,9 @@ static void wsEvent(uint8_t num, WStype_t type, uint8_t* p, size_t len) {
       uint8_t r[8] = {(uint8_t)m, 0, (uint8_t)k[0], (uint8_t)k[1], (uint8_t)k[2], (uint8_t)k[3], (uint8_t)k[4], (uint8_t)k[5]};
       usbKeyboardReport(r);
     }
+  } else if (s[0] == 'c') {                   // c <code> <1|0> : caractere appuye / relache
+    int c, d;
+    if (sscanf(s, "c %d %d", &c, &d) == 2) usbChar((uint8_t)c, d != 0);
   } else if (s[0] == 'm') {
     int b, dx, dy, w;
     if (sscanf(s, "m %d %d %d %d", &b, &dx, &dy, &w) == 4) usbMouse(b & 7, dx, dy, w);

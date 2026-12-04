@@ -11,6 +11,7 @@ void usbKeyboardReport(const uint8_t r[8]);
 // souris : etat des boutons (b0 gauche, b1 droit, b2 milieu) + deplacements relatifs
 void usbMouse(uint8_t buttons, int dx, int dy, int wheel);
 void usbReleaseAll();
+bool usbChar(uint8_t c, bool down);      // mode 3 : caractere (rapport 3)
 
 // mode HID (une seule interface boot possible) : 1 = clavier, 2 = souris ; change apres redemarrage
 int usbHidMode();
