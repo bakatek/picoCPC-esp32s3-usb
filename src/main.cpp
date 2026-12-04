@@ -18,6 +18,7 @@
 #include "dbglog.h"
 #include "sertrace.h"
 #include "web_ui.h"
+#include "picolink.h"
 
 #ifdef SET_LOOP_TASK_STACK_SIZE
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -55,7 +56,7 @@ static void sendOk() { sendJson(200, "{\"ok\":true}"); }
 static void hStatus() {
   uint32_t total = g_fat.totalBytes(), fr = g_fat.freeBytes();
   String j = "{\"total\":" + String(total) + ",\"free\":" + String(fr) + ",\"usb\":" + (usbMounted() ? "true" : "false") +
-             ",\"hid\":" + String(usbHidMode()) + ",\"fw\":\"" FW_VERSION " " __DATE__ " " __TIME__ "\",\"pending\":" + (g_pending ? "true" : "false") + ",\"ip\":\"" + g_ip + "\"}";
+             ",\"hid\":" + String(usbHidMode()) + ",\"fw\":\"" FW_VERSION " " __DATE__ " " __TIME__ "\",\"pending\":" + (g_pending ? "true" : "false") + ",\"ip\":\"" + g_ip + "\",\"picolink\":\"" + String(picolinkState()) + "\"}";
   sendJson(200, j);
 }
 
@@ -442,6 +443,7 @@ void setup() {
   ws.begin();
   ws.onEvent(wsEvent);
   xTaskCreatePinnedToCore(inputTask, "input", 8192, nullptr, 3, nullptr, 1);
+  picolinkStart();
 }
 
 void loop() {

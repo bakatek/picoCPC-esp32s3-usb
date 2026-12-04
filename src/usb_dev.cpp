@@ -7,6 +7,7 @@
 #include <USBMSC.h>
 #include <Preferences.h>
 #include "esp32-hal-tinyusb.h"
+#include "picolink.h"
 
 #include <tusb.h>
 #define HAVE_TUSB 1
@@ -102,6 +103,8 @@ void usbSetup() {
   { Preferences p; p.begin("usb", true); g_hidMode = p.getUChar("hid", 1) == 2 ? 2 : 1; p.end(); }
   tinyusb_enable_interface(USB_INTERFACE_HID, TUD_HID_DESC_LEN, hidLoadDescriptor);
 #endif
+
+  picolinkUsbInit();                         // port serie USB : liaison de commande avec la PicoCPC
 
   USB.manufacturerName("ESP32-S3");
   USB.productName("PicoCPC USB Bridge");
