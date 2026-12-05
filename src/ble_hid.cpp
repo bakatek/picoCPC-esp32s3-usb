@@ -4,6 +4,7 @@
 // pas besoin d'analyser le descripteur HID).
 #include "ble_hid.h"
 #include "config.h"
+#include "dbglog.h"
 #include <NimBLEDevice.h>
 #include <vector>
 
@@ -54,6 +55,95 @@ static void onBootMouse(NimBLERemoteCharacteristic*, uint8_t* d, size_t n, bool)
 static void onReport(NimBLERemoteCharacteristic* c, uint8_t* d, size_t n, bool b) {
   if (n == 8) onBootKbd(c, d, n, b);
   else if (n >= 3 && n <= 5) onBootMouse(c, d, n, b);
+}
+
+
+// ---------------------------------------------------------------- manettes (HID « joystick » / « gamepad »)
+// Le descripteur de rapport (Report Map, 0x2A4B) dit ou sont X, Y, la croix et les boutons ;
+// chaque caracteristique Report porte son numero (descripteur 0x2908). On envoie a la PicoCPC
+// la manette simulee de l'ESP32 (rapport USB 4) seulement quand une direction ou un bouton change.
+struct PadF { uint16_t off; uint8_t size; int32_t min, max; };
+struct PadDef { uint8_t rid; PadF x, y, hat; uint16_t btn[8]; uint8_t nbtn; };
+struct PadSub { NimBLERemoteCharacteristic* ch; PadDef d; uint8_t last[4]; };
+static std::vector<PadSub> pads;
+
+static int32_t sxt(uint32_t v, uint8_t size) { return size && size < 32 && ((v >> (size - 1)) & 1) ? (int32_t)(v | ~((1u << size) - 1)) : (int32_t)v; }
+
+static std::vector<PadDef> padParse(const uint8_t* d, size_t len) {
+  std::vector<PadDef> out;
+  uint16_t page = 0, usages[16], nu = 0, umin = 0, umax = 0, rcount = 0;
+  int32_t lmin = 0, lmax = 0;
+  uint8_t rsize = 0, rid = 0, depth = 0, app = 0;
+  static uint16_t bitoff[256];
+  memset(bitoff, 0, sizeof bitoff);
+  for (size_t i = 0; i < len;) {
+    uint8_t b = d[i], sz = b & 3, type = (b >> 2) & 3, tag = b >> 4;
+    if (b == 0xFE) { i += 3 + (i + 1 < len ? d[i + 1] : 0); continue; }
+    if (sz == 3) sz = 4;
+    uint32_t v = 0;
+    for (uint8_t k = 0; k < sz && i + 1 + k < len; k++) v |= (uint32_t)d[i + 1 + k] << (8 * k);
+    i += 1 + sz;
+    if (type == 1) {
+      if (tag == 0) page = (uint16_t)v;
+      else if (tag == 1) lmin = sxt(v, sz * 8);
+      else if (tag == 2) lmax = sz < 4 && lmin < 0 ? sxt(v, sz * 8) : (int32_t)v;
+      else if (tag == 7) rsize = (uint8_t)v;
+      else if (tag == 8) rid = (uint8_t)v;
+      else if (tag == 9) rcount = (uint16_t)v;
+    } else if (type == 2) {
+      if (tag == 0 && nu < 16) usages[nu++] = (uint16_t)v;
+      else if (tag == 1) umin = (uint16_t)v;
+      else if (tag == 2) umax = (uint16_t)v;
+    } else if (type == 0) {
+      if (tag == 10) { if (depth == 0) app = nu ? (uint8_t)usages[0] : 0; depth++; }
+      else if (tag == 12) { if (depth) depth--; }
+      else if (tag == 8) {
+        if (app == 4 || app == 5) {
+          PadDef* p = nullptr;
+          for (auto& q : out) if (q.rid == rid) p = &q;
+          if (!p) { PadDef z; memset(&z, 0, sizeof z); z.rid = rid; out.push_back(z); p = &out.back(); }
+          for (uint16_t k = 0; !(v & 1) && k < rcount; k++) {
+            uint16_t u = k < nu ? usages[k] : (umin || umax) ? (uint16_t)(umin + k) : nu ? usages[nu - 1] : 0;
+            PadF f{(uint16_t)(bitoff[rid] + k * rsize), rsize, lmin, lmax};
+            if (page == 1 && u == 0x30 && !p->x.size) p->x = f;
+            else if (page == 1 && u == 0x31 && !p->y.size) p->y = f;
+            else if (page == 1 && u == 0x39 && !p->hat.size) p->hat = f;
+            else if (page == 9 && rsize == 1 && p->nbtn < 8) p->btn[p->nbtn++] = f.off;
+          }
+        }
+        bitoff[rid] += (uint16_t)(rcount * rsize);
+      }
+      nu = 0; umin = umax = 0;
+    }
+  }
+  for (size_t k = 0; k < out.size();)
+    if (!out[k].x.size && !out[k].hat.size && !out[k].nbtn) out.erase(out.begin() + k); else k++;
+  return out;
+}
+
+static uint32_t bitsAt(const uint8_t* r, size_t len, uint16_t off, uint8_t size) {
+  uint32_t v = 0;
+  for (uint8_t k = 0; k < size && k < 32; k++) { uint16_t b = off + k; if ((b >> 3) < len && ((r[b >> 3] >> (b & 7)) & 1)) v |= 1u << k; }
+  return v;
+}
+static int8_t axis3(const PadF& f, const uint8_t* r, size_t len) {      // -127, 0 ou 127 (quart de la course)
+  if (!f.size || f.max <= f.min) return 0;
+  uint32_t raw = bitsAt(r, len, f.off, f.size);
+  int32_t v = f.min < 0 ? sxt(raw, f.size) : (int32_t)raw, q = (f.max - f.min) / 4;
+  return v <= f.min + q ? -127 : v >= f.max - q ? 127 : 0;
+}
+static void onPad(NimBLERemoteCharacteristic* c, uint8_t* d, size_t n, bool) {
+  for (auto& p : pads) {
+    if (p.ch != c) continue;
+    InputEvt e{3, {0}};
+    e.d[0] = (uint8_t)axis3(p.d.x, d, n);
+    e.d[1] = (uint8_t)axis3(p.d.y, d, n);
+    e.d[2] = 8;
+    if (p.d.hat.size) { int32_t h = (int32_t)bitsAt(d, n, p.d.hat.off, p.d.hat.size) - p.d.hat.min; if (h >= 0 && h < 8) e.d[2] = (uint8_t)h; }
+    for (int b = 0; b < p.d.nbtn; b++) if (bitsAt(d, n, p.d.btn[b], 1)) e.d[3] |= (uint8_t)(1u << b);
+    if (memcmp(e.d, p.last, 4)) { memcpy(p.last, e.d, 4); xQueueSend(inQ, &e, 0); }
+    return;
+  }
 }
 
 static void pushRelease() {
@@ -160,6 +250,27 @@ static void connectDev(const String& s) {
     if (proto) { uint8_t z = 0; proto->writeValue(&z, 1, false); }     // Protocol Mode = Boot
     if (bootK && bootK->canNotify() && bootK->subscribe(true, onBootKbd)) kind += "clavier";
     if (bootM && bootM->canNotify() && bootM->subscribe(true, onBootMouse)) kind += (kind.length() ? " + souris" : "souris");
+  }
+  if (!kind.length()) {                                   // manette : descripteur lu, rapports par numero
+    NimBLERemoteCharacteristic* map = hid->getCharacteristic(NimBLEUUID((uint16_t)0x2A4B));
+    std::string rm;
+    if (map) { NimBLEAttValue v = map->readValue(); rm.assign((const char*)v.data(), v.length()); }
+    std::vector<PadDef> defs = padParse((const uint8_t*)rm.data(), rm.size());
+    int np = 0;
+    for (auto* r : reports) {
+      NimBLERemoteDescriptor* ref = r->getDescriptor(NimBLEUUID((uint16_t)0x2908));
+      std::string rr;
+      if (ref) { NimBLEAttValue v = ref->readValue(); rr.assign((const char*)v.data(), v.length()); }
+      if (rr.size() < 2 || rr[1] != 1) continue;          // rapports d'entree seulement
+      for (auto& d : defs) if (d.rid == (uint8_t)rr[0] || (defs.size() == 1 && d.rid == 0)) {
+        PadSub ps; ps.ch = r; ps.d = d; memset(ps.last, 0xFF, 4);
+        { Lock l; pads.push_back(ps); }
+        if (r->subscribe(true, onPad)) np++;
+        break;
+      }
+    }
+    if (np) kind = "manette (" + String(defs[0].x.size ? "manche" : "") + (defs[0].hat.size ? " croix" : "") + " " + String(defs[0].nbtn) + " boutons)";
+    dbg("BLE %s : descripteur %u octets, %u manette(s), %d rapport(s) suivis", name.c_str(), (unsigned)rm.size(), (unsigned)defs.size(), np);
   }
   if (!kind.length()) {                                   // repli : caracteristiques "Report"
     int ok2 = 0;

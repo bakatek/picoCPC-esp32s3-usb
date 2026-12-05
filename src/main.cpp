@@ -477,6 +477,7 @@ static void inputTask(void*) {
     InputEvt e;
     for (int n = 0; n < 16 && blePop(e); n++) {
       if (e.type == 1) usbKeyboardReport(e.d);
+      else if (e.type == 3) usbPad((int8_t)e.d[0], (int8_t)e.d[1], e.d[2], e.d[3]);
       else usbMouse(e.d[0] & 7, (int8_t)e.d[1], (int8_t)e.d[2], (int8_t)e.d[3]);
     }
     typerRun();
