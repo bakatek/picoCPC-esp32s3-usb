@@ -214,6 +214,12 @@ static void hFormat() {
 }
 
 static void hRemount() { g_remountNow = true; sendOk(); }
+static void hPad() {                           // /api/pad?x=&y=&hat=&b= (essais sans navigateur)
+  bool ok = usbPad(server.arg("x").toInt(), server.arg("y").toInt(), server.hasArg("hat") ? server.arg("hat").toInt() : 8,
+                   (uint8_t)server.arg("b").toInt());
+  if (ok) sendOk(); else server.send(409, "text/plain", "mode clavier + souris requis");
+}
+
 static void hHidMode() {
   usbSetHidMode(server.arg("m").toInt());
   sendOk();
@@ -404,6 +410,9 @@ static void wsEvent(uint8_t num, WStype_t type, uint8_t* p, size_t len) {
   } else if (s[0] == 'm') {
     int b, dx, dy, w;
     if (sscanf(s, "m %d %d %d %d", &b, &dx, &dy, &w) == 4) usbMouse(b & 7, dx, dy, w);
+  } else if (s[0] == 'j') {                   // j <x> <y> <croix> <boutons> : manette
+    int x, y, h, b;
+    if (sscanf(s, "j %d %d %d %d", &x, &y, &h, &b) == 4) usbPad(x, y, h, (uint8_t)b);
   } else if (s[0] == 'r') {
     usbReleaseAll();
   } else if (s[0] == 'P') {                    // mesure de latence : on renvoie tel quel
@@ -548,6 +557,7 @@ void setup() {
   server.on("/api/format", HTTP_POST, hFormat);
   server.on("/api/remount", HTTP_POST, hRemount);
   server.on("/api/hidmode", HTTP_POST, hHidMode);
+  server.on("/api/pad", HTTP_POST, hPad);
   server.on("/api/fwupdate", HTTP_POST, hFwDone, hFwData);
   server.on("/api/upload", HTTP_POST, hUploadDone, hUploadData);
   server.on("/download", HTTP_GET, hDownload);
