@@ -10,7 +10,7 @@
 static USBCDC pclink(0);
 static WiFiServer srv(PICOLINK_PORT);
 static WiFiClient cl;
-static volatile uint32_t toPico, fromPico;
+static volatile uint32_t toPico, fromPico, lost;
 static SemaphoreHandle_t own;                 // pris par une commande de l'ESP32
 static volatile bool owned, relayIdle;
 
@@ -48,7 +48,15 @@ static void relayTask(void*) {
       m = pclink.read(b, min(m, (int)sizeof b));
       if (m > 0) {
         fromPico += m;
-        if (cl && cl.connected()) cl.write(b, m);   // sans client : jete (le journal passe par GPIO18)
+        if (cl && cl.connected()) {               // tout envoyer : write() peut n'en prendre qu'une partie
+          int off = 0;
+          uint32_t t0 = millis();
+          while (off < m && cl.connected() && millis() - t0 < 5000) {
+            int k = cl.write(b + off, m - off);
+            if (k > 0) { off += k; t0 = millis(); } else vTaskDelay(1);
+          }
+          if (off < m) lost += m - off;
+        }                                          // sans client : jete (le journal passe par GPIO18)
         idle = false;
       }
     }
@@ -65,9 +73,9 @@ void picolinkStart() {
 }
 
 const char* picolinkState() {
-  static char s[96];
-  snprintf(s, sizeof s, "client %s, vers Pico %u o, depuis Pico %u o",
-           (cl && cl.connected()) ? "oui" : "non", (unsigned)toPico, (unsigned)fromPico);
+  static char s[128];
+  snprintf(s, sizeof s, "client %s, vers Pico %u o, depuis Pico %u o, perdus %u o",
+           (cl && cl.connected()) ? "oui" : "non", (unsigned)toPico, (unsigned)fromPico, (unsigned)lost);
   return s;
 }
 
